@@ -1,0 +1,6 @@
+@SARReport_HostAddress = http://localhost:5105
+
+GET {{SARReport_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###
