@@ -15,6 +15,9 @@ builder.Services.AddDbContext<AppDbContext>(options =>
         builder.Configuration.GetConnectionString("DefaultConnection")));
 builder.Services.AddScoped<SARService>();
 
+builder.Services.AddScoped<IRiskAnalysisService, RiskAnalysisService>();
+
+builder.Services.AddScoped<ISARService, SARService>();
 
 var app = builder.Build();
 

@@ -1,5 +1,6 @@
 ﻿using Microsoft.AspNetCore.Mvc;
 using ProjectSARReport.Data;
+using ProjectSARReport.DTOs;
 using ProjectSARReport.Models;
 using ProjectSARReport.Services;
 
@@ -7,37 +8,80 @@ namespace ProjectSARReport.Controllers
 {
     [ApiController]
     [Route("api/[controller]")]
-    public class AnomaliesController : Controller
+    public class AnomaliesController : ControllerBase
     {
         private readonly AppDbContext _context;
-        private readonly SARService _sarService;
+        private readonly IRiskAnalysisService _riskService;
+        private readonly ISARService _sarService;
 
-        public AnomaliesController(AppDbContext context, SARService sarService)
+        public AnomaliesController(
+            AppDbContext context,
+            IRiskAnalysisService riskService,
+            ISARService sarService)
         {
             _context = context;
+            _riskService = riskService;
             _sarService = sarService;
         }
 
-        
         [HttpPost]
-        public async Task<IActionResult> Create(TransactionAnomaly anomaly)
+        public async Task<IActionResult> Create(CreateAnomalyDto dto)
         {
+            var anomaly = new TransactionAnomaly
+            {
+                TransactionHash = dto.TransactionHash,
+                FromAddress = dto.FromAddress,
+                ToAddress = dto.ToAddress,
+                Amount = dto.Amount,
+                AmountUsd = dto.AmountUsd,
+                DetectedAt = dto.DetectedAt
+            };
+
+            // 1. Zapis transakcji
+
             _context.TransactionAnomalies.Add(anomaly);
+
             await _context.SaveChangesAsync();
 
-            if (anomaly.RiskScore >= 70)
+            // 2. Analiza ryzyka
+
+            var assessment = await _riskService.AnalyzeAsync(anomaly.Id);
+
+            // 3. Generowanie SAR, jeśli spełnione są kryteria
+
+            SARReportDto? reportDto = null;
+
+            if (assessment.IsSuspicious)
             {
-                var report = _sarService.GenerateReport(anomaly);
+                var report = await _sarService.GenerateDraftAsync(anomaly.Id);
 
-                _context.SARReports.Add(report);
-
-                await _context.SaveChangesAsync();
-
-                return Ok(report);
+                reportDto = new SARReportDto
+                {
+                    Id = report.Id,
+                    ReportNumber = report.ReportNumber,
+                    TransactionHash = report.TransactionHash,
+                    RiskScore = report.RiskScore,
+                    SuspicionReason = report.SuspicionReason,
+                    Summary = report.Summary,
+                    GeneratedAt = report.GeneratedAt,
+                    Status = report.Status
+                };
             }
 
-            return Ok(anomaly);
+            // 4. Odpowiedź API
+
+            return Ok(new
+            {
+                Message = assessment.IsSuspicious
+                    ? "Suspicious activity detected. SAR draft generated."
+                    : "Transaction processed successfully.",
+
+                AnomalyId = anomaly.Id,
+
+                RiskAssessment = assessment,
+
+                SARReport = reportDto
+            });
         }
-        
     }
 }
