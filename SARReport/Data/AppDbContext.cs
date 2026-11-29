@@ -52,6 +52,10 @@ namespace ProjectSARReport.Data
                 .OnDelete(DeleteBehavior.Restrict);
 
             // Indeksy
+            modelBuilder.Entity<TransactionAnomaly>()
+                .HasIndex(x => x.TransactionHash)
+                .IsUnique();
+
             modelBuilder.Entity<WatchlistedAddress>()
                 .HasIndex(x => x.Address)
                 .IsUnique();

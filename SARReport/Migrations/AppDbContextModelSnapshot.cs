@@ -172,6 +172,9 @@ namespace ProjectSARReport.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("TransactionHash")
+                        .IsUnique();
+
                     b.ToTable("TransactionAnomalies");
                 });
 

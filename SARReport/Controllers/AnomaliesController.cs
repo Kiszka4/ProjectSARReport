@@ -3,6 +3,7 @@ using ProjectSARReport.Data;
 using ProjectSARReport.DTOs;
 using ProjectSARReport.Models;
 using ProjectSARReport.Services;
+using Microsoft.EntityFrameworkCore;
 
 namespace ProjectSARReport.Controllers
 {
@@ -27,11 +28,18 @@ namespace ProjectSARReport.Controllers
         [HttpPost]
         public async Task<IActionResult> Create(CreateAnomalyDto dto)
         {
+            var hash = AddressNormalizer.Normalize(dto.TransactionHash);
+            var from = AddressNormalizer.Normalize(dto.FromAddress);
+            var to = AddressNormalizer.Normalize(dto.ToAddress);
+            if (await _context.TransactionAnomalies.AnyAsync(x => x.TransactionHash == hash))
+            {
+                return Conflict(new { Message = "Transaction with this hash already exists." });
+            }
             var anomaly = new TransactionAnomaly
             {
-                TransactionHash = dto.TransactionHash,
-                FromAddress = dto.FromAddress,
-                ToAddress = dto.ToAddress,
+                TransactionHash = hash,
+                FromAddress = from,
+                ToAddress = to,
                 Amount = dto.Amount,
                 AmountUsd = dto.AmountUsd,
                 DetectedAt = dto.DetectedAt

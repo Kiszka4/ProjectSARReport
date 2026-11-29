@@ -1,17 +1,27 @@
 ﻿using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using ProjectSARReport.Data;
 using ProjectSARReport.DTOs;
 using ProjectSARReport.Models;
+using ProjectSARReport.Options;
+using ProjectSARReport.Services.Rules;
 
 namespace ProjectSARReport.Services
 {
     public class RiskAnalysisService : IRiskAnalysisService
     {
         private readonly AppDbContext _context;
+        private readonly IEnumerable<IRiskRule> _rules;
+        private readonly RiskOptions _options;
 
-        public RiskAnalysisService(AppDbContext context)
+        public RiskAnalysisService(
+            AppDbContext context,
+            IEnumerable<IRiskRule> rules,
+            IOptions<RiskOptions> options)
         {
             _context = context;
+            _rules = rules;
+            _options = options.Value;
         }
 
         public async Task<RiskAssessmentDto> AnalyzeAsync(int anomalyId)
@@ -22,123 +32,31 @@ namespace ProjectSARReport.Services
             if (anomaly == null)
                 throw new KeyNotFoundException("Anomaly not found.");
 
-            var findings = new List<RiskFindingDto>();
+            var findings = new List<RiskFinding>();
 
-            // REGUŁA 1: Wysoka wartość transakcji
-
-            if (anomaly.AmountUsd >= 10000)
+            foreach (var rule in _rules)
             {
-                findings.Add(new RiskFindingDto
-                {
-                    RuleCode = "HIGH_VALUE",
-                    Description = "Transaction value exceeds the configured threshold.",
-                    RiskPoints = 25
-                });
+                var finding = await rule.EvaluateAsync(anomaly);
+                if (finding != null)
+                    findings.Add(finding);
             }
 
-            // REGUŁA 2: Adres na liście obserwowanych
-
-            var isWatchlisted = await _context.WatchlistedAddresses
-                .AnyAsync(x =>
-                    x.IsActive &&
-                    (x.Address == anomaly.FromAddress ||
-                     x.Address == anomaly.ToAddress));
-
-            if (isWatchlisted)
-            {
-                findings.Add(new RiskFindingDto
-                {
-                    RuleCode = "WATCHLIST",
-                    Description = "Transaction involves an address on the watchlist.",
-                    RiskPoints = 50
-                });
-            }
-
-            // REGUŁA 3: Wysoka częstotliwość transakcji
-
-            var oneHourAgo = anomaly.DetectedAt.AddHours(-1);
-
-            var transactionCount = await _context.TransactionAnomalies
-                .CountAsync(x =>
-                    x.Id != anomaly.Id &&
-                    x.FromAddress == anomaly.FromAddress &&
-                    x.DetectedAt >= oneHourAgo &&
-                    x.DetectedAt <= anomaly.DetectedAt);
-
-            // Uwzględniamy analizowaną transakcję
-            transactionCount++;
-
-            if (transactionCount >= 5)
-            {
-                findings.Add(new RiskFindingDto
-                {
-                    RuleCode = "HIGH_FREQUENCY",
-                    Description = "Multiple transactions from the same address within one hour.",
-                    RiskPoints = 20
-                });
-            }
-
-            // REGUŁA 4: Rozpraszanie środków
-
-            var oneDayAgo = anomaly.DetectedAt.AddHours(-24);
-
-            var recipientCount = await _context.TransactionAnomalies
-                .Where(x =>
-                    x.FromAddress == anomaly.FromAddress &&
-                    x.DetectedAt >= oneDayAgo &&
-                    x.DetectedAt <= anomaly.DetectedAt)
-                .Select(x => x.ToAddress)
-                .Distinct()
-                .CountAsync();
-
-            if (recipientCount >= 5)
-            {
-                findings.Add(new RiskFindingDto
-                {
-                    RuleCode = "MULTIPLE_RECIPIENTS",
-                    Description = "Funds are transferred to multiple distinct addresses within 24 hours.",
-                    RiskPoints = 15
-                });
-            }
-
-            // SUMOWANIE PUNKTÓW
-
-            int riskScore = Math.Min(
-                findings.Sum(x => x.RiskPoints),
-                100
-            );
-
-            string riskLevel = riskScore switch
-            {
-                < 30 => "Low",
-                < 50 => "Moderate",
-                < 70 => "Elevated",
-                _ => "High"
-            };
-
-            bool isSuspicious = riskScore >= 70;
-
-            // Zapis wyników w bazie
+            var riskScore = Math.Min(findings.Sum(x => x.RiskPoints), 100);
+            var isSuspicious = riskScore >= _options.SuspiciousScore;
 
             anomaly.RiskScore = riskScore;
             anomaly.IsSuspicious = isSuspicious;
 
-            var existingFindings = await _context.RiskFindings
+            var existing = await _context.RiskFindings
                 .Where(x => x.TransactionAnomalyId == anomalyId)
                 .ToListAsync();
 
-            _context.RiskFindings.RemoveRange(existingFindings);
+            _context.RiskFindings.RemoveRange(existing);
 
             foreach (var finding in findings)
             {
-                _context.RiskFindings.Add(new RiskFinding
-                {
-                    TransactionAnomalyId = anomalyId,
-                    RuleCode = finding.RuleCode,
-                    Description = finding.Description,
-                    RiskPoints = finding.RiskPoints,
-                    CreatedAt = DateTime.UtcNow
-                });
+                finding.TransactionAnomalyId = anomalyId;
+                _context.RiskFindings.Add(finding);
             }
 
             await _context.SaveChangesAsync();
@@ -146,10 +64,26 @@ namespace ProjectSARReport.Services
             return new RiskAssessmentDto
             {
                 RiskScore = riskScore,
-                RiskLevel = riskLevel,
+                RiskLevel = Level(riskScore),
                 IsSuspicious = isSuspicious,
-                Findings = findings
+                Findings = findings.Select(x => new RiskFindingDto
+                {
+                    RuleCode = x.RuleCode,
+                    Description = x.Description,
+                    RiskPoints = x.RiskPoints
+                }).ToList()
             };
+        }
+
+        private string Level(int score)
+        {
+            if (score >= _options.SuspiciousScore)
+                return "High";
+            if (score >= _options.ElevatedFrom)
+                return "Elevated";
+            if (score >= _options.ModerateFrom)
+                return "Moderate";
+            return "Low";
         }
     }
 }
